@@ -60,14 +60,11 @@ jobs:
         run: |
           set -e
           brew install ninja llvm libarchive pkg-config go
-          # Resolve through PATH first: brew links ninja into a prefix that is
-          # not always /opt/homebrew/bin on newer runner images.
-          for c in ninja llvm-config; do
-            command -v "$c" >/dev/null || { echo "::error::$c not on PATH ($(ls /opt/homebrew/bin | grep -c . ) entries)"; exit 1; }
-          done
-          for f in $(command -v ninja) /opt/homebrew/opt/llvm/bin/clang; do
-            [ -x "$f" ] || { echo "::error::not executable: $f"; exit 1; }
-          done
+          # ninja installs as a normal formula (linked into the brew prefix on
+          # PATH). llvm is keg-only — never on PATH — so it is checked at its
+          # stable opt symlink, which build_ish.sh also uses.
+          command -v ninja >/dev/null || { echo "::error::ninja not on PATH"; exit 1; }
+          [ -x /opt/homebrew/opt/llvm/bin/clang ] || { echo "::error::llvm keg missing"; exit 1; }
           echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
           go version
           # Meson: brew's setuptools-based build is faster and pinned; the pip
