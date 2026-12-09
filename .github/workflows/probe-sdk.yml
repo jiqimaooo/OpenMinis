@@ -1,0 +1,17 @@
+name: Probe SDK
+on: workflow_dispatch
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    steps:
+      - name: Report
+        run: |
+          echo "runner=${{ matrix.os }}"
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          ls /Applications | grep -i xcode || true
