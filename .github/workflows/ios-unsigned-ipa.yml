@@ -60,8 +60,13 @@ jobs:
         run: |
           set -e
           brew install ninja llvm libarchive pkg-config go
-          for f in ninja /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/libarchive/bin/bsdtar; do
-            [ -x "$f" ] || { echo "::error::missing prerequisite $f"; exit 1; }
+          # Resolve through PATH first: brew links ninja into a prefix that is
+          # not always /opt/homebrew/bin on newer runner images.
+          for c in ninja llvm-config; do
+            command -v "$c" >/dev/null || { echo "::error::$c not on PATH ($(ls /opt/homebrew/bin | grep -c . ) entries)"; exit 1; }
+          done
+          for f in $(command -v ninja) /opt/homebrew/opt/llvm/bin/clang; do
+            [ -x "$f" ] || { echo "::error::not executable: $f"; exit 1; }
           done
           echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
           go version
