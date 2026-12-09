@@ -59,7 +59,7 @@ jobs:
       - name: Install build prerequisites
         run: |
           set -e
-          brew install ninja llvm lld libarchive pkg-config go
+          brew install ninja llvm lld libarchive pkg-config
           # ninja installs as a normal formula (linked into the brew prefix on
           # PATH). llvm is keg-only — never on PATH — so it is checked at its
           # stable opt symlink, which build_ish.sh also uses.
@@ -70,6 +70,15 @@ jobs:
           # for ELF targets until the lld formula is installed.
           command -v ld.lld >/dev/null || ls /opt/homebrew/opt/llvm/bin/ld* >/dev/null || { echo "::error::lld missing"; exit 1; }
           echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
+          # Do NOT use brew's `go`: it tracks latest, and Go 1.27's stdlib
+          # changes break go-json-experiment/json (undefined SkipFunc /
+          # DiscardUnknownMembers) which rclone depends on. deps/rclone-mobile
+          # pins `go 1.25.5`, so install that toolchain explicitly.
+          GO_VERSION=1.25.5
+          curl -fsSL "https://go.dev/dl/go${GO_VERSION}.darwin-arm64.tar.gz" -o /tmp/go.tgz
+          sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tgz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          export PATH="/usr/local/go/bin:$PATH"
           go version
           # Meson: brew's setuptools-based build is faster and pinned; the pip
           # fallback covers images whose Python is externally managed.
