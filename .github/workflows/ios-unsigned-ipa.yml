@@ -29,10 +29,14 @@ env:
 jobs:
   build:
     name: Build unsigned IPA
-    # macos-15 = Xcode 16.x with the iOS 18.x SDK. The project declares iOS 26.2
-    # for one target; on an older SDK that only downgrades availability
-    # warnings, it does not fail the build. Bump to macos-26 once it is GA on
-    # GitHub-hosted runners if you need the iOS 26 SDK.
+    # macos-15 = Xcode 16.4 / iOS 18.5 SDK. The project's MinisKit target
+    # declares iOS 26.2; on a pre-26 SDK everything it guards with
+    # @available(iOS 26, *) is simply compiled out, which is expected for a
+    # community build. Switch to macos-26 (Xcode 26, iOS 26 SDK) once you want
+    # those APIs in the artifact.
+    #
+    # NOTE: GitHub's macos-15 image does NOT ship Go or Meson (certified
+    # images add both; standard ones do not) — they are installed below.
     runs-on: macos-15
     timeout-minutes: 180
 
@@ -47,19 +51,24 @@ jobs:
         run: |
           xcodebuild -version || true
           xcrun --sdk iphoneos --show-sdk-version || true
-          go version
-          meson --version
-          ninja --version
           sw_vers
+          echo "go:    $(go version 2>/dev/null || echo MISSING)"
+          echo "meson: $(meson --version 2>/dev/null || echo MISSING)"
+          echo "ninja: $(ninja --version 2>/dev/null || echo MISSING)"
 
       - name: Install build prerequisites
         run: |
-          brew install ninja llvm libarchive pkg-config || true
-          brew list llvm >/dev/null 2>&1 || { echo "llvm install failed"; exit 1; }
-          # build_ish.sh looks for clang at /opt/homebrew/opt/llvm/bin/clang —
-          # on the arm64 GitHub runners that is exactly where brew puts it.
+          set -e
+          brew install ninja llvm libarchive pkg-config go
+          for f in ninja /opt/homebrew/opt/llvm/bin/clang /opt/homebrew/opt/libarchive/bin/bsdtar; do
+            [ -x "$f" ] || { echo "::error::missing prerequisite $f"; exit 1; }
+          done
           echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
-          pip3 install --upgrade meson
+          go version
+          # Meson: brew's setuptools-based build is faster and pinned; the pip
+          # fallback covers images whose Python is externally managed.
+          brew install meson || pip3 install --break-system-packages --upgrade meson
+          meson --version
 
       - name: Metal Toolchain
         # FFmpeg's configure silently drops yadif_videotoolbox when the metal
