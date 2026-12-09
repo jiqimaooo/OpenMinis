@@ -1,0 +1,232 @@
+name: iOS Unsigned IPA
+
+# Produces an UNSIGNED, device-arm64 .ipa of the Minis iOS app.
+#
+# Unsigned means exactly that: no codesign pass, no entitlements, no
+# provisioning profile. iOS will refuse to launch it as-is. Sign it yourself
+# (Xcode, zsign, AltStore/SideStore) before installing — see README of the fork.
+#
+# All native dependencies (LAME, FFmpeg, iSH, Alpine rootfs, rclone) are built
+# from source. They are cached on the deps/<dir> paths, so a rebuild after only
+# Swift-side changes takes ~10 minutes instead of ~60.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'deps/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IOS_DEPLOYMENT_TARGET: '16.0'
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    # macos-15 = Xcode 16.x with the iOS 18.x SDK. The project declares iOS 26.2
+    # for one target; on an older SDK that only downgrades availability
+    # warnings, it does not fail the build. Bump to macos-26 once it is GA on
+    # GitHub-hosted runners if you need the iOS 26 SDK.
+    runs-on: macos-15
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version || true
+          xcrun --sdk iphoneos --show-sdk-version || true
+          go version
+          meson --version
+          ninja --version
+          sw_vers
+
+      - name: Install build prerequisites
+        run: |
+          brew install ninja llvm libarchive pkg-config || true
+          brew list llvm >/dev/null 2>&1 || { echo "llvm install failed"; exit 1; }
+          # build_ish.sh looks for clang at /opt/homebrew/opt/llvm/bin/clang —
+          # on the arm64 GitHub runners that is exactly where brew puts it.
+          echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
+          pip3 install --upgrade meson
+
+      - name: Metal Toolchain
+        # FFmpeg's configure silently drops yadif_videotoolbox when the metal
+        # compiler is missing. Not fatal, but keep the artifact identical to a
+        # local Release build.
+        run: xcodebuild -downloadComponent MetalToolchain || echo "::warning::Metal Toolchain unavailable, FFmpeg will build without Metal filters"
+
+      - name: Materialize build-time xcconfig
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example \
+             src/ios/Configs/ProviderCustomization.xcconfig
+
+      # ---------------------------------------------------------------- deps
+      # Cached per dependency so one failed step does not invalidate the rest.
+      - name: Cache LAME
+        uses: actions/cache@v4
+        with:
+          path: deps/lame-build
+          key: lame-${{ runner.os }}-${{ hashFiles('deps/build_lame.sh') }}
+
+      - name: Build LAME
+        run: |
+          if [ ! -f deps/lame-build/lib/libmp3lame.a ]; then
+            ./deps/build_lame.sh
+          else
+            echo "cached"
+          fi
+
+      - name: Cache FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/frameworks
+            deps/ffmpeg-6.1.2
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('deps/build_ffmpeg.sh', 'deps/ffmpeg-patch/**') }}
+
+      - name: Build FFmpeg
+        run: |
+          if [ ! -d deps/frameworks/FFmpeg.framework ]; then
+            ./deps/build_ffmpeg.sh
+          else
+            echo "cached"
+          fi
+
+      - name: Cache iSH
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps/libs
+            deps/include
+            deps/ish/build-ios
+          key: ish-${{ runner.os }}-${{ hashFiles('deps/build_ish.sh', 'deps/build_aot.sh') }}-${{ github.sha }}
+
+      - name: Build iSH
+        run: |
+          if [ ! -f deps/libs/libish.a ] || [ ! -f deps/libs/libish_aot.a ]; then
+            ./deps/build_ish.sh
+          else
+            echo "cached"
+          fi
+
+      - name: Prepare Alpine rootfs
+        run: |
+          if [ ! -f deps/resources/alpine-rootfs.zip ]; then
+            ./deps/prepare_alpine_rootfs.sh
+          else
+            echo "cached"
+          fi
+
+      - name: Cache rclone
+        uses: actions/cache@v4
+        with:
+          path: deps/frameworks/Rclone.xcframework
+          key: rclone-${{ runner.os }}-${{ hashFiles('deps/build_rclone_ios.sh', 'deps/rclone-mobile/go.sum') }}
+
+      - name: Build rclone (device slice only)
+        env:
+          RCLONE_DEVICE_ONLY: '1'
+        run: |
+          if [ ! -d deps/frameworks/Rclone.xcframework ]; then
+            ./deps/build_rclone_ios.sh
+          else
+            echo "cached"
+          fi
+
+      # ----------------------------------------------------------------- app
+      - name: Build Minis.app (unsigned)
+        run: |
+          set -o pipefail
+          # Single build invocation: append `| xcpretty` only if it exists,
+          # otherwise let xcodebuild's own output through (piping it into a
+          # failing xcpretty would mask the real build result).
+          LOG=xcodebuild.log
+          xcodebuild \
+            -project src/ios/Minis.xcodeproj \
+            -scheme Minis \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build > "$LOG" 2>&1 || { echo "::error::xcodebuild failed"; tail -n 200 "$LOG"; exit 1; }
+          grep -E "error:|warning: .*deprecated" "$LOG" | head -50 || true
+          tail -n 20 "$LOG"
+
+      - name: Package IPA
+        run: |
+          set -eu
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 2 -name 'Minis.app' -type d | head -1)
+          if [ -z "$APP" ]; then
+            echo "::error::Minis.app not found in build products"
+            find build/Build/Products -maxdepth 3 -name '*.app' || true
+            exit 1
+          fi
+          echo "App: $APP"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          NAME="Minis-${VERSION}-${BUILD}-unsigned"
+          rm -rf Payload out && mkdir -p Payload out
+          cp -R "$APP" Payload/
+          # Unsigned: drop any stale signature so the signing tool starts clean.
+          rm -rf Payload/Minis.app/_CodeSignature
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$NAME.ipa"
+          mv "$NAME.ipa" out/
+          echo "IPA_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "APP_VERSION=${VERSION} (${BUILD})" >> "$GITHUB_ENV"
+          ls -lh out/
+          shasum -a 256 out/*.ipa | tee out/SHA256SUMS.txt
+
+      - name: Verify bundle contents
+        run: |
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 2 -name 'Minis.app' -type d | head -1)
+          echo "== architecture =="
+          lipo -info "$APP/Minis" || true
+          echo "== embedded frameworks =="
+          ls "$APP/Frameworks" 2>/dev/null || echo "(none)"
+          echo "== native payload present? =="
+          for f in deps/resources/alpine-rootfs.zip deps/resources/libvdso.so.elf; do
+            b=$(basename "$f")
+            if unzip -l "out/${IPA_NAME}.ipa" 2>/dev/null | grep -q "$b"; then echo "OK  $b"; else echo "MISSING  $b"; fi
+          done
+          echo "== app extensions =="
+          ls -d "$APP"/PlugIns/*.appex 2>/dev/null || echo "(none)"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IPA_NAME }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### Unsigned IPA built"
+            echo ""
+            echo "- **App version:** ${{ env.APP_VERSION }}"
+            echo "- **Artifact:** \`${{ env.IPA_NAME }}.ipa\`"
+            echo "- **Signing:** none (CODE_SIGNING_ALLOWED=NO)"
+            echo ""
+            echo "This IPA cannot be installed as-is. Sign it first:"
+            echo ""
+            echo '```sh'
+            echo "zsign -k cert.p12 -p PASSWORD -m profile.mobileprovision \\"
+            echo "      -o Minis-signed.ipa ${{ env.IPA_NAME }}.ipa"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

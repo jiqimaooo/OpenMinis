@@ -185,7 +185,12 @@ patch_main_symbol() {
         return
     fi
 
-    sed -i '' 's/^int main(int argc, char \*\*argv)/int ffmpeg_main(int argc, char **argv)/' "$FFMPEG_C"
+    # GNU sed (Linux CI) rejects the BSD `-i ''` form; pick the right one.
+    if sed --version >/dev/null 2>&1; then
+        sed -i 's/^int main(int argc, char \*\*argv)/int ffmpeg_main(int argc, char **argv)/' "$FFMPEG_C"
+    else
+        sed -i '' 's/^int main(int argc, char \*\*argv)/int ffmpeg_main(int argc, char **argv)/' "$FFMPEG_C"
+    fi
 
     if grep -q 'int ffmpeg_main(' "$FFMPEG_C"; then
         log_success "main() renamed to ffmpeg_main()"

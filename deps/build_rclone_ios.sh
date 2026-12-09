@@ -49,6 +49,19 @@ build_slice() {
 echo "==> $(go version) tags='${GO_TAGS}'"
 
 build_slice iphoneos          "-miphoneos-version-min=16.0"        device
+# The device slice is the only one the app links (libish_emu.a is device-only,
+# so a simulator build is impossible anyway). RCLONE_DEVICE_ONLY=1 skips the
+# simulator slice — an unsigned CI archive build saves several minutes of
+# cgo cross-compilation with no effect on the produced IPA.
+if [ "${RCLONE_DEVICE_ONLY:-0}" = "1" ]; then
+  rm -rf "$OUT/Rclone.xcframework"
+  xcodebuild -create-xcframework \
+    -library "$BUILD/device/librclone.a" -headers "$BUILD/device/include" \
+    -output "$OUT/Rclone.xcframework" >/dev/null
+  echo "==> $OUT/Rclone.xcframework (device-only)"
+  du -sh "$OUT/Rclone.xcframework" | awk '{print "    size:", $1}'
+  exit 0
+fi
 build_slice iphonesimulator   "-mios-simulator-version-min=16.0"   simulator
 
 # c-archive emits librclone.h next to each .a; both slices share one header.
