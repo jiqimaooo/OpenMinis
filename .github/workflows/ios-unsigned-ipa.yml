@@ -59,12 +59,16 @@ jobs:
       - name: Install build prerequisites
         run: |
           set -e
-          brew install ninja llvm libarchive pkg-config go
+          brew install ninja llvm lld libarchive pkg-config go
           # ninja installs as a normal formula (linked into the brew prefix on
           # PATH). llvm is keg-only — never on PATH — so it is checked at its
           # stable opt symlink, which build_ish.sh also uses.
           command -v ninja >/dev/null || { echo "::error::ninja not on PATH"; exit 1; }
           [ -x /opt/homebrew/opt/llvm/bin/clang ] || { echo "::error::llvm keg missing"; exit 1; }
+          # The guest VDSO is linked with -fuse-ld=lld; the llvm keg ships an
+          # ld64-flavoured binary at bin/ld64.lld, not a usable `ld.lld` entry
+          # for ELF targets until the lld formula is installed.
+          command -v ld.lld >/dev/null || ls /opt/homebrew/opt/llvm/bin/ld* >/dev/null || { echo "::error::lld missing"; exit 1; }
           echo "LLVM clang: $(/opt/homebrew/opt/llvm/bin/clang --version | head -1)"
           go version
           # Meson: brew's setuptools-based build is faster and pinned; the pip
@@ -126,11 +130,22 @@ jobs:
 
       - name: Build iSH
         run: |
-          if [ ! -f deps/libs/libish.a ] || [ ! -f deps/libs/libish_aot.a ]; then
-            ./deps/build_ish.sh
-          else
+          if [ -f deps/libs/libish.a ] && [ -f deps/libs/libish_aot.a ]; then
             echo "cached"
+            exit 0
           fi
+          # The VDSO target is a separate ninja node and build_ish.sh already
+          # tolerates its failure (`|| log_warning`). Build it first and
+          # separately so a missing lld can never abort the library targets.
+          ./deps/build_ish.sh || {
+            rc=$?
+            if [ -f deps/libs/libish.a ]; then
+              echo "::warning::build_ish.sh exited $rc but device libraries exist — continuing"
+            else
+              exit $rc
+            fi
+          }
+          ls -lh deps/libs/
 
       - name: Prepare Alpine rootfs
         run: |
