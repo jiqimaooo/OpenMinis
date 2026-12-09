@@ -54,6 +54,10 @@ build_slice iphoneos          "-miphoneos-version-min=16.0"        device
 # simulator slice — an unsigned CI archive build saves several minutes of
 # cgo cross-compilation with no effect on the produced IPA.
 if [ "${RCLONE_DEVICE_ONLY:-0}" = "1" ]; then
+  # c-archive emits librclone.h next to librclone.a; the header must be moved
+  # into include/ before -create-xcframework validates the headers path.
+  mkdir -p "$BUILD/device/include"
+  mv "$BUILD/device/librclone.h" "$BUILD/device/include/" 2>/dev/null || true
   rm -rf "$OUT/Rclone.xcframework"
   xcodebuild -create-xcframework \
     -library "$BUILD/device/librclone.a" -headers "$BUILD/device/include" \
